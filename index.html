@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorldPin: guess where you are</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --ink:#12263a; --paper:#eef1ea; --sea:#1f6f8b; --flag:#e4572e; --ok:#2e8b57; --panel:#ffffffee; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; font-family:"Trebuchet MS","Segoe UI",sans-serif; color:var(--ink); background:var(--ink); }
+  .hidden { display:none !important; }
+  button { font:inherit; font-weight:700; border:0; border-radius:8px; padding:12px 16px; cursor:pointer; background:var(--flag); color:#fff; }
+  button.alt { background:var(--sea); }
+  button:disabled { background:#9aa5ad; cursor:not-allowed; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid var(--sea); outline-offset:2px; }
+  input, select { font:inherit; padding:10px 12px; border:2px solid #12263a33; border-radius:8px; background:#fff; color:var(--ink); width:100%; }
+  label { display:block; font-weight:600; font-size:.9rem; margin-bottom:10px; }
+
+  .screen { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--ink); z-index:900; padding:16px; overflow:auto; }
+  .card { background:var(--paper); border-radius:14px; padding:22px; max-width:760px; width:100%; max-height:94vh; overflow:auto; }
+  .home { max-width:460px; }
+  .home h1 { margin:0 0 6px; font-size:2rem; }
+  .home p { margin:0 0 16px; line-height:1.45; }
+  .row { display:flex; gap:10px; }
+  .row > * { flex:1; }
+  .join { display:flex; gap:10px; margin-top:14px; padding-top:14px; border-top:1px solid #12263a22; }
+  .join input { letter-spacing:.3em; text-align:center; font-weight:700; }
+  .join button { flex:none; }
+  .msg { color:var(--flag); font-weight:600; min-height:1.2em; margin:10px 0 0; }
+  .code { font-size:3.4rem; letter-spacing:.25em; font-weight:800; text-align:center; margin:6px 0; }
+  #plist { padding-left:20px; line-height:1.8; }
+
+  #view { position:fixed; inset:0; width:100%; height:100%; border:0; }
+  .bar { position:fixed; top:0; left:0; right:0; display:flex; gap:12px; align-items:center; flex-wrap:wrap;
+         padding:10px 14px; background:var(--panel); z-index:500; font-weight:600; }
+  .bar .grow { flex:1; }
+  #timer { font-variant-numeric:tabular-nums; min-width:3ch; }
+  #prog { font-weight:400; opacity:.75; }
+
+  #guessWrap { position:fixed; right:14px; bottom:14px; width:260px; height:180px; z-index:600; background:var(--paper);
+               border-radius:10px; overflow:hidden; box-shadow:0 6px 24px #0007; transition:width .2s,height .2s; display:flex; flex-direction:column; }
+  #guessWrap.big, #guessWrap:hover { width:min(640px,calc(100vw - 28px)); height:min(460px,70vh); }
+  #guessMap { flex:1; }
+  #guessBtn { border-radius:0; width:100%; }
+
+  #overlay { position:fixed; inset:0; z-index:800; display:none; align-items:center; justify-content:center; background:#12263acc; padding:16px; }
+  #overlay.show { display:flex; }
+  #resultMap { height:280px; border-radius:10px; margin:12px 0; }
+  table { width:100%; border-collapse:collapse; margin:10px 0 16px; }
+  td,th { text-align:left; padding:6px 4px; border-bottom:1px solid #12263a22; }
+  tr.me td { font-weight:700; }
+  .pin { width:18px; height:18px; border-radius:50%; border:3px solid #fff; box-shadow:0 1px 4px #0008; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+</style>
+</head>
+<body>
+
+<!-- Home -->
+<div id="lobby" class="screen">
+  <div class="card home">
+    <h1>WorldPin</h1>
+    <p>You’re dropped somewhere in the world. Look around, walk about, then pin where you think you are. Closest guess wins.</p>
+    <label>Your name <input id="name" maxlength="16" placeholder="e.g. Sam" autocomplete="nickname"></label>
+    <div class="row">
+      <label>Rounds
+        <select id="rounds"><option>5</option><option selected>10</option><option>15</option><option>20</option><option>30</option></select>
+      </label>
+      <label>Time per round
+        <select id="timer-sel"><option value="0">No limit</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="180">3 minutes</option></select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="soloBtn" class="alt">Play solo</button>
+      <button id="hostBtn">Host online game</button>
+    </div>
+    <div class="join">
+      <input id="code" inputmode="numeric" maxlength="4" placeholder="0000" aria-label="4-digit game code">
+      <button id="joinBtn" class="alt">Join game</button>
+    </div>
+    <p id="msg" class="msg" role="status"></p>
+  </div>
+</div>
+
+<!-- Waiting room -->
+<div id="wait" class="screen hidden">
+  <div class="card home">
+    <h1>Game code</h1>
+    <div class="code" id="codeShow">----</div>
+    <p id="waitNote"></p>
+    <strong>Players</strong>
+    <ul id="plist"></ul>
+    <div class="row">
+      <button id="startBtn">Start game</button>
+      <button id="leaveBtn" class="alt">Leave</button>
+    </div>
+  </div>
+</div>
+
+<!-- Game -->
+<div id="game" class="hidden">
+  <iframe id="view" title="Street view of the mystery location" allowfullscreen></iframe>
+  <div class="bar">
+    <span id="round"></span>
+    <span id="timer"></span>
+    <span id="prog"></span>
+    <span class="grow"></span>
+    <span>Score: <span id="total">0</span></span>
+  </div>
+  <div id="guessWrap">
+    <div id="guessMap"></div>
+    <button id="guessBtn" disabled>Tap the map to place your guess</button>
+  </div>
+  <div id="overlay"><div class="card" id="card"></div></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// ================= Settings =================
+const MAX_SCORE = 5000;
+const ID_PREFIX = "wpin-";
+
+// [name, lat, lng]. All have Street View coverage. Add your own lines here.
+const PLACES = [
+  ["Times Square, New York",40.7580,-73.9855],["Golden Gate Bridge Vista Point, San Francisco",37.8324,-122.4795],
+  ["Hollywood Boulevard, Los Angeles",34.1022,-118.3410],["The Strip, Las Vegas",36.1147,-115.1728],
+  ["Space Needle, Seattle",47.6205,-122.3493],["Cloud Gate, Chicago",41.8827,-87.6233],
+  ["Lincoln Memorial, Washington DC",38.8893,-77.0502],["Bourbon Street, New Orleans",29.9584,-90.0652],
+  ["Ocean Drive, Miami",25.7826,-80.1301],["Niagara Falls, Canada",43.0828,-79.0742],
+  ["CN Tower, Toronto",43.6426,-79.3871],["Gastown, Vancouver",49.2844,-123.1089],
+  ["Old Quebec City",46.8120,-71.2051],["Zócalo, Mexico City",19.4326,-99.1332],
+  ["Chichén Itzá, Mexico",20.6843,-88.5678],["Capitolio, Havana",23.1352,-82.3598],
+  ["Copacabana, Rio de Janeiro",-22.9711,-43.1822],["Avenida Paulista, São Paulo",-23.5614,-46.6559],
+  ["Obelisco, Buenos Aires",-34.6037,-58.3816],["Plaza de Armas, Santiago",-33.4378,-70.6504],
+  ["Plaza de Armas, Cusco",-13.5167,-71.9788],["Machu Picchu, Peru",-13.1631,-72.5450],
+  ["Plaza de Bolívar, Bogotá",4.5981,-74.0760],["Plaza Grande, Quito",-0.2201,-78.5123],
+  ["Champ de Mars, Paris",48.8584,2.2945],["Piccadilly Circus, London",51.5101,-0.1340],
+  ["Westminster Bridge, London",51.5007,-0.1246],["Colosseum, Rome",41.8902,12.4922],
+  ["Rialto Bridge, Venice",45.4380,12.3359],["Duomo, Florence",43.7731,11.2560],
+  ["Sagrada Família, Barcelona",41.4036,2.1744],["Puerta del Sol, Madrid",40.4169,-3.7035],
+  ["Praça do Comércio, Lisbon",38.7078,-9.1366],["Dam Square, Amsterdam",52.3731,4.8932],
+  ["Brandenburg Gate, Berlin",52.5163,13.3777],["Charles Bridge, Prague",50.0865,14.4114],
+  ["Stephansplatz, Vienna",48.2086,16.3730],["Chain Bridge, Budapest",47.4990,19.0434],
+  ["Acropolis area, Athens",37.9715,23.7257],["Hagia Sophia, Istanbul",41.0086,28.9802],
+  ["Red Square, Moscow",55.7539,37.6208],["Palace Square, St Petersburg",59.9398,30.3146],
+  ["Gamla Stan, Stockholm",59.3251,18.0711],["Nyhavn, Copenhagen",55.6798,12.5910],
+  ["Hallgrímskirkja, Reykjavik",64.1417,-21.9266],["Royal Mile, Edinburgh",55.9496,-3.1909],
+  ["Temple Bar, Dublin",53.3455,-6.2645],["Zermatt, Switzerland",46.0207,7.7491],
+  ["Stradun, Dubrovnik",42.6410,18.1100],["Geiranger, Norway",62.1008,7.2050],
+  ["V&A Waterfront, Cape Town",-33.9025,18.4190],["Giza Pyramids, Egypt",29.9792,31.1342],
+  ["Burj Khalifa, Dubai",25.1972,55.2744],["Old City, Jerusalem",31.7767,35.2345],
+  ["Petra, Jordan",30.3285,35.4444],["Shibuya Crossing, Tokyo",35.6595,139.7005],
+  ["Fushimi Inari, Kyoto",34.9671,135.7727],["Dotonbori, Osaka",34.6687,135.5013],
+  ["Gwanghwamun, Seoul",37.5759,126.9769],["Tsim Sha Tsui, Hong Kong",22.2988,114.1722],
+  ["Gardens by the Bay, Singapore",1.2816,103.8636],["Grand Palace, Bangkok",13.7500,100.4913],
+  ["Petronas Towers, Kuala Lumpur",3.1579,101.7116],["Monas, Jakarta",-6.1754,106.8272],
+  ["Taipei 101, Taiwan",25.0339,121.5645],["Gateway of India, Mumbai",18.9220,72.8347],
+  ["India Gate, Delhi",28.6129,77.2295],["Taj Mahal, Agra",27.1751,78.0421],
+  ["Durbar Square, Kathmandu",27.7048,85.3075],["Freedom Square, Tbilisi",41.6935,44.8015],
+  ["Sükhbaatar Square, Ulaanbaatar",47.9186,106.9177],["Sydney Opera House",-33.8568,151.2153],
+  ["Federation Square, Melbourne",-37.8180,144.9691],["Uluru, Australia",-25.3444,131.0369],
+  ["Sky Tower, Auckland",-36.8485,174.7633],["Queenstown, New Zealand",-45.0312,168.6626],
+  ["Surfers Paradise, Gold Coast",-28.0023,153.4300]
+];
+const COLORS = ["#e4572e","#1f6f8b","#2e8b57","#8e44ad","#d4a017","#c2185b","#00897b","#5d4037"];
+
+// ================= Helpers =================
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = n => Math.round(n).toLocaleString();
+const shuffle = a => { for (let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
+const scoreFor = km => Math.round(MAX_SCORE * Math.exp(-km/1500));
+function distanceKm(a,b){
+  const R=6371, r=x=>x*Math.PI/180, dLat=r(b.lat-a.lat), dLng=r(b.lng-a.lng);
+  const h=Math.sin(dLat/2)**2+Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+const myName = () => ($("name").value.trim() || "Player").slice(0,16);
+const msg = t => { $("msg").textContent = t || ""; };
+function show(which){
+  $("lobby").classList.toggle("hidden", which!=="lobby");
+  $("wait").classList.toggle("hidden", which!=="wait");
+  $("game").classList.toggle("hidden", which!=="game");
+}
+
+// ================= State =================
+let role="solo";            // solo | host | client
+let me={name:"Player"};
+let peer=null, conn=null;
+let G=null, hostPlayers={};  // host only
+let waitNames=[], waitCode="";
+let curN=-1, locked=false, guess=null, guessMarker=null, tick=null, timeTimer=null, resultMap=null;
+
+// ================= Guess map =================
+const map = L.map("guessMap",{worldCopyJump:true,minZoom:1}).setView([20,0],1);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
+const dotIcon = c => L.divIcon({className:"",html:`<div class="pin" style="background:${c}"></div>`,iconSize:[18,18],iconAnchor:[9,9]});
+map.on("click", e => {
+  if (locked) return;
+  guess = e.latlng.wrap();
+  if (guessMarker) guessMarker.setLatLng(guess); else guessMarker = L.marker(guess,{icon:dotIcon("#e4572e")}).addTo(map);
+  $("guessBtn").disabled = false; $("guessBtn").textContent = "Lock in this guess";
+});
+const fixMap = () => setTimeout(()=>map.invalidateSize(),250);
+$("guessWrap").addEventListener("touchstart",()=>{ $("guessWrap").classList.add("big"); fixMap(); },{passive:true});
+$("guessWrap").addEventListener("mouseenter",fixMap);
+$("guessWrap").addEventListener("mouseleave",fixMap);
+$("guessBtn").addEventListener("click",submit);
+
+// ================= Setup / navigation =================
+function resetNet(){ try{ if(conn) conn.close(); }catch(e){} try{ if(peer) peer.destroy(); }catch(e){} peer=null; conn=null; }
+function fail(text){ resetNet(); clearTimeout(timeTimer); clearInterval(tick); role="solo"; show("lobby"); msg(text); }
+function needPeer(){ if (typeof Peer==="undefined"){ msg("Online play couldn’t load. Check your connection and refresh."); return false; } return true; }
+
+$("soloBtn").onclick = () => { msg(""); role="solo"; me.name=myName(); setupHost(); hostStart(); };
+$("hostBtn").onclick = () => { msg(""); if(!needPeer()) return; role="host"; me.name=myName(); setupHost(); createPeer(0); };
+$("joinBtn").onclick = join;
+$("code").addEventListener("keydown",e=>{ if(e.key==="Enter") join(); });
+$("startBtn").onclick = hostStart;
+$("leaveBtn").onclick = () => location.reload();
+
+// ================= Host logic (also used for solo) =================
+function setupHost(){
+  G = {rounds:+$("rounds").value, timer:+$("timer-sel").value, n:0, order:[], started:false, revealed:false, code:""};
+  hostPlayers = { host:{name:me.name, conn:null, total:0, guess:null, left:false} };
+}
+function createPeer(attempt){
+  const code = String(1000+Math.floor(Math.random()*9000));
+  peer = new Peer(ID_PREFIX+code);
+  peer.on("open",()=>{ G.code=code; renderWait(); });
+  peer.on("connection",c=>{ c.on("data",m=>hostMsg(c,m)); c.on("close",()=>hostLeft(c.peer)); });
+  peer.on("error",e=>{
+    if (e.type==="unavailable-id" && attempt<8){ try{peer.destroy();}catch(x){} createPeer(attempt+1); }
+    else fail("Couldn’t start an online game ("+e.type+"). Check your connection and try again.");
+  });
+}
+const activePlayers = () => Object.values(hostPlayers).filter(p=>!p.left);
+const bcast = m => Object.values(hostPlayers).forEach(p=>{ if(p.conn && p.conn.open) p.conn.send(m); });
+
+function hostMsg(c,m){
+  if (m.t==="join"){
+    if (G.started){ c.send({t:"err",msg:"That game has already started."}); return; }
+    const base=String(m.name||"Player").slice(0,16); let name=base, i=2;
+    while (Object.values(hostPlayers).some(p=>p.name===name)) name=base+" "+(i++);
+    hostPlayers[c.peer]={name,conn:c,total:0,guess:null,left:false};
+    c.send({t:"welcome",name});
+    broadcastLobby();
+  } else if (m.t==="guess"){ recordGuess(c.peer,m); }
+}
+function hostLeft(id){
+  const p=hostPlayers[id]; if(!p) return;
+  if (!G.started){ delete hostPlayers[id]; broadcastLobby(); }
+  else { p.left=true; sendProgress(); checkDone(); }
+}
+function broadcastLobby(){
+  const names=activePlayers().map(p=>p.name);
+  bcast({t:"lobby",code:G.code,names});
+  renderWait();
+}
+function renderWait(){
+  const names = role==="client" ? waitNames : activePlayers().map(p=>p.name);
+  $("codeShow").textContent = role==="client" ? waitCode : G.code;
+  $("plist").innerHTML = names.map(n=>`<li>${esc(n)}</li>`).join("");
+  $("startBtn").classList.toggle("hidden", role!=="host");
+  $("waitNote").textContent = role==="host"
+    ? "Share this code. Everyone plays the same places and can’t see each other’s guesses until the round ends."
+    : "Waiting for the host to start…";
+  show("wait");
+}
+function hostStart(){
+  Object.keys(hostPlayers).forEach(k=>{ if(hostPlayers[k].left) delete hostPlayers[k]; });
+  G.rounds = Math.min(G.rounds, PLACES.length);
+  G.order = shuffle([...PLACES.keys()]).slice(0,G.rounds);
+  G.n = 0; G.started = true;
+  Object.values(hostPlayers).forEach(p=>{ p.total=0; p.guess=null; });
+  hostRound();
+}
+function hostRound(){
+  G.revealed=false;
+  Object.values(hostPlayers).forEach(p=>p.guess=null);
+  const m={t:"round",n:G.n,of:G.rounds,idx:G.order[G.n],timer:G.timer};
+  bcast(m); beginRound(m); sendProgress();
+  clearTimeout(timeTimer);
+  if (G.timer>0){
+    const n=G.n;
+    timeTimer=setTimeout(()=>{ bcast({t:"timeup"}); timeUp(); setTimeout(()=>hostReveal(n),1500); }, G.timer*1000);
+  }
+}
+function recordGuess(id,m){
+  const p=hostPlayers[id];
+  if (!p||p.left||G.revealed||m.n!==G.n||p.guess) return;
+  if (typeof m.lat!=="number"||typeof m.lng!=="number") return;
+  p.guess={lat:m.lat,lng:m.lng};
+  sendProgress(); checkDone();
+}
+function sendProgress(){
+  const act=activePlayers(), done=act.filter(p=>p.guess).length;
+  bcast({t:"progress",done,of:act.length}); setProgress(done,act.length);
+}
+function checkDone(){ if (activePlayers().every(p=>p.guess)) hostReveal(G.n); }
+function hostReveal(n){
+  if (G.revealed || n!==G.n) return;
+  G.revealed=true; clearTimeout(timeTimer);
+  const [name,lat,lng]=PLACES[G.order[n]];
+  const rows=Object.values(hostPlayers).filter(p=>!p.left||p.guess).map(p=>{
+    let km=null, pts=0;
+    if (p.guess){ km=distanceKm(p.guess,{lat,lng}); pts=scoreFor(km); }
+    p.total+=pts;
+    return {name:p.name, lat:p.guess?p.guess.lat:null, lng:p.guess?p.guess.lng:null, km, pts, total:p.total};
+  }).sort((a,b)=>b.total-a.total);
+  const m={t:"reveal",n,of:G.rounds,place:{name,lat,lng},rows};
+  bcast(m); showReveal(m);
+}
+function hostNext(){
+  if (G.n>=G.rounds-1){
+    const rows=Object.values(hostPlayers).filter(p=>!p.left).map(p=>({name:p.name,total:p.total})).sort((a,b)=>b.total-a.total);
+    const m={t:"final",rows}; bcast(m); showFinal(m);
+  } else { G.n++; hostRound(); }
+}
+function hostBackToLobby(){
+  if (role==="solo"){ show("lobby"); return; }
+  G.started=false; Object.values(hostPlayers).forEach(p=>{p.total=0;p.guess=null;});
+  broadcastLobby();
+}
+
+// ================= Client logic =================
+function join(){
+  const code=$("code").value.trim();
+  if (!/^\d{4}$/.test(code)){ msg("Enter the 4-digit code."); return; }
+  if (!needPeer()) return;
+  role="client"; me.name=myName(); msg("Connecting…");
+  const to=setTimeout(()=>fail("Couldn’t reach game "+code+". Check the code and try again."),9000);
+  peer=new Peer();
+  peer.on("open",()=>{
+    conn=peer.connect(ID_PREFIX+code,{reliable:true});
+    conn.on("open",()=>{ clearTimeout(to); conn.send({t:"join",name:me.name}); });
+    conn.on("data",clientMsg);
+    conn.on("close",()=>fail("The host left the game."));
+  });
+  peer.on("error",e=>{ clearTimeout(to); fail(e.type==="peer-unavailable" ? "No game found with code "+code+"." : "Connection problem ("+e.type+")."); });
+}
+function clientMsg(m){
+  switch(m.t){
+    case "welcome": me.name=m.name; break;
+    case "lobby": waitNames=m.names; waitCode=m.code; $("overlay").classList.remove("show"); msg(""); renderWait(); break;
+    case "round": beginRound(m); break;
+    case "progress": setProgress(m.done,m.of); break;
+    case "timeup": timeUp(); break;
+    case "reveal": showReveal(m); break;
+    case "final": showFinal(m); break;
+    case "err": fail(m.msg); break;
+  }
+}
+
+// ================= Round UI (all roles) =================
+function beginRound(m){
+  curN=m.n; locked=false; guess=null;
+  $("overlay").classList.remove("show");
+  show("game");
+  const [,lat,lng]=PLACES[m.idx];
+  // Street View embed: you can walk around freely inside it.
+  $("view").src=`https://maps.google.com/maps?q=&layer=c&cbll=${lat},${lng}&cbp=12,${Math.floor(Math.random()*360)},0,0,0&source=embed&output=svembed`;
+  $("round").textContent=`Round ${m.n+1} of ${m.of}`;
+  if (guessMarker){ map.removeLayer(guessMarker); guessMarker=null; }
+  map.setView([20,0],1);
+  $("guessBtn").disabled=true; $("guessBtn").textContent="Tap the map to place your guess";
+  $("guessWrap").classList.remove("big");
+  $("prog").textContent="";
+  fixMap(); startClock(m.timer);
+}
+function startClock(sec){
+  clearInterval(tick); const el=$("timer");
+  if (!sec){ el.textContent=""; return; }
+  let left=sec; const f=s=>Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
+  el.textContent=f(left);
+  tick=setInterval(()=>{ left--; el.textContent=f(Math.max(left,0)); if(left<=0) clearInterval(tick); },1000);
+}
+function setProgress(done,of){ $("prog").textContent = of>1 ? `${done} of ${of} locked in` : ""; }
+function submit(){
+  if (!guess||locked) return;
+  locked=true;
+  $("guessBtn").disabled=true; $("guessBtn").textContent="Locked in. Waiting for others…";
+  const g={n:curN,lat:guess.lat,lng:guess.lng};
+  if (role==="client") conn.send({t:"guess",...g}); else recordGuess("host",g);
+}
+function timeUp(){
+  if (guess && !locked) submit();
+  locked=true;
+  if ($("guessBtn").textContent.indexOf("Locked")!==0){ $("guessBtn").disabled=true; $("guessBtn").textContent="Time’s up"; }
+}
+
+function showReveal(m){
+  clearInterval(tick); $("timer").textContent="";
+  const mine=m.rows.find(r=>r.name===me.name);
+  if (mine) $("total").textContent=fmt(mine.total);
+  const last = m.n>=m.of-1;
+  const trs=m.rows.map((r,i)=>`<tr class="${r.name===me.name?"me":""}"><td><span class="dot" style="background:${COLORS[i%COLORS.length]}"></span>${esc(r.name)}</td><td>${r.km==null?"No guess":fmt(r.km)+" km"}</td><td>+${fmt(r.pts)}</td><td>${fmt(r.total)}</td></tr>`).join("");
+  const btn = role==="client" ? `<p>Waiting for the host to continue…</p>` : `<button id="nextBtn">${last?"See final scores":"Next round"}</button>`;
+  $("card").innerHTML=`<h2>${esc(m.place.name)}</h2><div id="resultMap"></div>
+    <table><tr><th>Player</th><th>Distance</th><th>Round</th><th>Total</th></tr>${trs}</table>${btn}`;
+  $("overlay").classList.add("show");
+  if (resultMap) resultMap.remove();
+  resultMap=L.map("resultMap",{worldCopyJump:true});
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18}).addTo(resultMap);
+  const actual=[m.place.lat,m.place.lng], pts=[actual];
+  L.marker(actual,{icon:dotIcon("#12263a")}).addTo(resultMap).bindTooltip("Actual spot",{permanent:true,direction:"top"});
+  m.rows.forEach((r,i)=>{
+    if (r.lat==null) return;
+    const c=COLORS[i%COLORS.length], p=[r.lat,r.lng]; pts.push(p);
+    L.marker(p,{icon:dotIcon(c)}).addTo(resultMap).bindTooltip(esc(r.name),{permanent:true,direction:"bottom"});
+    L.polyline([p,actual],{color:c,dashArray:"6 6",weight:2}).addTo(resultMap);
+  });
+  resultMap.fitBounds(L.latLngBounds(pts).pad(0.35),{maxZoom:12});
+  setTimeout(()=>resultMap.invalidateSize(),200);
+  const nb=$("nextBtn"); if(nb) nb.onclick=hostNext;
+}
+function showFinal(m){
+  const multi=m.rows.length>1;
+  const trs=m.rows.map((r,i)=>`<tr class="${r.name===me.name?"me":""}"><td>${i+1}</td><td>${esc(r.name)}</td><td>${fmt(r.total)}</td></tr>`).join("");
+  const head = multi ? `${esc(m.rows[0].name)} wins` : `Final score: ${fmt(m.rows[0].total)}`;
+  const btn = role==="client" ? `<p>Waiting for the host…</p><button id="leave2" class="alt">Leave game</button>` : `<button id="againBtn">${role==="solo"?"Play again":"Back to lobby"}</button>`;
+  $("card").innerHTML=`<h2>${head}</h2><table><tr><th>#</th><th>Player</th><th>Total</th></tr>${trs}</table>${btn}`;
+  $("overlay").classList.add("show");
+  if ($("againBtn")) $("againBtn").onclick=hostBackToLobby;
+  if ($("leave2")) $("leave2").onclick=()=>location.reload();
+}
+</script>
+</body>
+</html>
