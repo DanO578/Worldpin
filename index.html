@@ -194,7 +194,7 @@ let curN=-1, locked=false, guess=null, guessMarker=null, tick=null, timeTimer=nu
 
 // ================= Guess map =================
 const map = L.map("guessMap",{worldCopyJump:true,minZoom:1}).setView([20,0],1);
-L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:16,attribution:"Tiles &copy; Esri, National Geographic"}).addTo(map);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",{subdomains:"abcd",maxZoom:19,attribution:"&copy; OpenStreetMap contributors &copy; CARTO"}).addTo(map);
 const dotIcon = c => L.divIcon({className:"",html:`<div class="pin" style="background:${c}"></div>`,iconSize:[18,18],iconAnchor:[9,9]});
 map.on("click", e => {
   if (locked) return;
